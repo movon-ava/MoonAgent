@@ -66,3 +66,24 @@
 - 平台 B：MoeCTF 2026（西电 CTF 新生赛）https://ctf.xidian.edu.cn
 - 其他要求写在这里，例如：某类题必须使用指定工具、需要保留 exploit 脚本、
   某些题只允许手工分析等。
+
+## 6. 训练规则（硬性，违反即视为本次成绩无效）
+
+- **禁止查题解**：不得搜索/打开本题的 writeup、题解、CTF 仓库、别人的 exploit。
+  工具层会拦截「URL 里带 writeup / 题解 / walkthrough、CTFtime 的 writeup 页、GitHub 的 ctf 解题搜索」，
+  看到 `BLOCKED by the training rules` 就说明这条路被堵死了。
+- **允许查知识点**：算法原理、协议文档、语言/库文档、RFC、在线工具用法、通用攻击手法（如 RSA 共模、SSTI 的 Jinja 沙箱绕过）
+  都可以查，也可以搜索，但**搜索词里不要带题名 + writeup**，只搜技术本身。
+  查到的东西要用 `remember` 记下来（"RSA 共模：gcd(n1,n2)…"），下一轮同方向的题会直接复用到。
+- **在线工具优先，不要条件反射写脚本**：动手写脚本之前，先判断这一步是不是「现成工具一格就能出」：
+  - 哈希识别/反查：`api.hashify.net`（算摘要）、`md5.gromweb.com`（反查常见 MD5/SHA1）；
+  - 编码转换链（base64/hex/URL/rot13/XXencode/uuencode 多层）：CyberChef 的 Magic 配方或一行 `python3 -c`；
+  - 古典密码/维吉尼亚/培根/摩斯/棋盘：`dcode.fr` 对应页面；
+  - 文件类型/结构：`file`、`binwalk`、`exiftool`、`pngcheck`、`7z l`（本地一条命令，别写解析器）；
+  - 二维码/条码：`zbarimg`；图片隐写：`zsteg`、`steghide`、`stegsolve`；
+  - 反编译：`pycdc`、`uncompyle6`、`ilspycmd`、`jd-cli`、`ghidra`（记得 `JAVA_HOME=/opt/jdk25`）。
+  只有当「没有现成工具 / 必须批量 / 必须自定义逻辑」时才写脚本，并在思考里写明为什么工具不够。
+- **不要卡在同一个动作上**：同一思路连续失败 2 次就换方向或换工具；单个命令不要超过 5 分钟，
+  长时间爆破先做小规模单点验证（参见 `chains/re/miniprogram-js.md` 第 5.5 阶段）。
+- **实时更新思维链**：每解出一题、或发现一个可复用的新套路/新坑，立刻用 `remember` 记一句话
+  （阶段 → 判据 → 命令/参数），训练轮结束后会由 `scripts/harvest_chain.py` 收进 `chains/` 草稿。

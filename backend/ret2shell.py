@@ -505,6 +505,7 @@ class Ret2ShellClient:
             logger.warning("Ret2Shell: could not list files for %s: %s", name, e)
             files = []
 
+        locked = ""
         for f in files:
             fname = Path(f["file"]).name or "file"
             dest = dist_dir / fname
@@ -515,29 +516,71 @@ class Ret2ShellClient:
                 dest.write_bytes(blob)
                 logger.info("Ret2Shell: downloaded %s (%d bytes)", fname, len(blob))
             except Exception as e:  # noqa: BLE001
+                text = str(e)
+                if "prerequisite" in text.lower():
+                    # The attachments are gated behind other challenges. There is
+                    # nothing to work with, so do not let the solver burn its
+                    # budget guessing.
+                    locked = "prerequisite challenges not solved yet"
+                    logger.warning(
+                        "Ret2Shell: %s is locked (%s) - skip it for now", name, locked
+                    )
+                    break
                 logger.warning("Ret2Shell: download failed for %s: %s", fname, e)
 
+        description = (challenge.get("description") or "").strip()
+        if not description:
+            try:
+                detail = await self._get_json(f"/game/{self.game}/challenge/{int(cid)}")
+                if isinstance(detail, dict) and detail.get("data"):
+                    detail = detail["data"]
+                description = str((detail or {}).get("content") or "").strip()
+            except Exception as exc:  # noqa: BLE001 - description is optional
+                logger.debug("Ret2Shell: detail fetch for %s failed: %s", name, exc)
+
+        challenge = {**challenge, "description": description}
         connection_info = challenge.get("connection_info") or ""
         category = challenge.get("category", "") or "misc"
         # Container challenges get a fresh target every pull: an instance and
         # its tunnel are per-run, so reusing yesterday's connection_info would
         # point the solver at a dead (or someone else's) tunnel.
-        if any(
+        desc_lower = str(challenge.get("description") or "").lower()
+        has_container = any(
             key in str(category).lower() for key in ("web", "pwn", "二进制", "渗透")
-        ):
+        ) or any(
+            # Sandbox-escape challenges ("连接环境后…") ship a source file *and*
+            # expose a service, but their category says nothing about it.
+            key in desc_lower
+            for key in ("连接", "远程", "nc ", "服务", "端口", "jail", "沙箱")
+        )
+        if has_container:
             try:
                 connection_info = await self.tunnel_target(int(cid))
             except Exception as exc:  # noqa: BLE001 - never block a pull
                 logger.warning("Ret2Shell: tunnel setup for %s failed: %s", name, exc)
+                connection_info = ""
+            if not connection_info:
+                # 412 "challenge does not have online environment" (or a dead
+                # tunnel): the challenge is source-only, so do not let the
+                # solver sit in TARGET DOWN - it has files to read instead.
+                logger.info(
+                    "Ret2Shell: %s is in a container category but has no live "
+                    "instance - treating it as a source-only challenge",
+                    name,
+                )
+                has_container = False
         meta = {
             "name": name,
             "category": category,
-            "description": (challenge.get("description") or "").strip(),
+            "description": description,
             "value": challenge.get("value", 0) or 0,
             "connection_info": connection_info,
             "tags": challenge.get("tags") or [],
             "solves": challenge.get("solves", 0) or 0,
+            "has_container": has_container,
         }
+        if locked:
+            meta["locked"] = locked
         (ch_dir / "metadata.yml").write_text(
             yaml.dump(meta, allow_unicode=True, default_flow_style=False, sort_keys=False),
             encoding="utf-8",
@@ -605,6 +648,10 @@ class Ret2ShellClient:
                 return item
         for attempt in range(3):
             await self._drop_running(int(challenge_id))
+            if attempt == 0:
+                # env_limit=1: another challenge's instance (often left behind by
+                # an earlier round) occupies the only slot, so free it first.
+                await self.stop_all_envs()
             try:
                 await self._request(
                     "POST", f"/game/{gid}/challenge/{challenge_id}/instance"

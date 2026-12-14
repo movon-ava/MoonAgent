@@ -4,11 +4,16 @@ creds.json
 
 # Logs and traces
 logs/
+# Browser profile for TSec token provisioning — holds session cookies, never commit.
+.vpn/
 *.log
 *.jsonl
 
 # Challenge data (downloaded at runtime)
 challenges*/
+
+# Scratch dirs the web GUI creates inside the repo (session-<uuid>/)
+session-*/
 
 # Python
 __pycache__/
@@ -35,9 +40,25 @@ config/providers.json
 writeups/
 workspaces/
 challenges/
-refs/
+# Top-level refs only — docs/refs/ holds our own source material and is tracked.
+/refs/
 cache/
-tools/
+# Top-level scratch tooling only — backend/tools/ is source and must be tracked.
+/tools/
 config/model_quotas.json
 config/mcp.json
 .env.bak
+.env.bak-*
+
+dasctf_attachments/
+dasctf_20261107/
+dasctf_*.zip
+scripts/_llm_tap.py
+# Offline POC index is generated from local collections (third-party content,
+# not redistributed): rebuild with scripts/import_pocs.py.
+knowledge/pocs/
+
+docker/tsec-agent/ctx/
+
+arena/hosted/
+.audit/

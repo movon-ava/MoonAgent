@@ -20,6 +20,7 @@ from backend.solver_base import (
     FLAG_FOUND,
     GAVE_UP,
     QUOTA_ERROR,
+    STALLED,
     SolverProtocol,
     SolverResult,
 )
@@ -221,6 +222,7 @@ class ChallengeSwarm:
     async def _run_solver_loop(self, solver, model_spec: str) -> tuple[SolverResult, SolverProtocol]:
         """Inner loop: start → run → bump → run → ..."""
         bump_count = 0
+        stall_bumps = 0
         consecutive_errors = 0
         result = SolverResult(
             flag=None, status=CANCELLED, findings_summary="",
@@ -283,7 +285,7 @@ class ChallengeSwarm:
                 self.cancel_event.set()
                 return result, solver
 
-            if result.status in (GAVE_UP, ERROR):
+            if result.status in (GAVE_UP, ERROR, STALLED):
                 if result.step_count == 0 and result.cost_usd == 0:
                     logger.warning(
                         f"[{self.meta.name}/{model_spec}] Broken (0 steps, $0) — not bumping"
@@ -301,6 +303,16 @@ class ChallengeSwarm:
                 else:
                     consecutive_errors = 0
 
+                # A stalled lane is not broken, it is repeating itself: two bumps
+                # with fresh sibling insights are worth it, a third is not.
+                if result.status == STALLED:
+                    stall_bumps += 1
+                    if stall_bumps >= 3:
+                        logger.warning(
+                            f"[{self.meta.name}/{model_spec}] {stall_bumps} stalls "
+                            "(no new information) — ending this lane"
+                        )
+                        break
                 bump_count += 1
                 # Cooldown between bumps — check cancellation during wait
                 try:

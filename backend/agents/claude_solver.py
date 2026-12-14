@@ -70,6 +70,7 @@ class ClaudeSolver:
             image=getattr(settings, "sandbox_image", "ctf-sandbox"),
             challenge_dir=challenge_dir,
             memory_limit=getattr(settings, "container_memory_limit", "4g"),
+            cpu_limit=float(getattr(settings, "container_cpu_limit", 0.0) or 0.0),
         )
         self.loop_detector = LoopDetector()
         self.tracer = SolverTracer(
@@ -107,6 +108,7 @@ class ClaudeSolver:
         system_prompt = sandbox_preamble + build_prompt(
             self.meta, distfile_names, container_arch=container_arch,
             has_named_tools=False,
+            profile=getattr(self.settings, "agent_profile", "ctf"),
             platform_instructions=load_instructions(
                 getattr(self.settings, "instructions_file", None)
             ),

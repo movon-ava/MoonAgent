@@ -53,6 +53,6 @@ source: logs/trace-RE1-*.jsonl（DASCTF 2026-11-07 天际线）
 
 ## 7. 产出 flag
 
-- 动作：拼成平台要求的格式（如 `DASCTF{...}`）并 `submit_flag`，证据写清"parts→order→sha256 校验通过"。
+- 动作：拼成平台要求的格式（如 `DASCTF{…}`）并 `submit_flag`，证据写清"parts→order→sha256 校验通过"。
 - 判据：平台返回 CORRECT；若本地无平台，把拼接结果与校验过程一起写进结论。
 - 失败分支：仍缺 `observation.json` 这类"真实运行时采集"数据 → 判断能否用静态资源重构（本题的 layers.bin + fragments 即可），否则说明这是无法离线复现的题，记录卡点而不是硬猜。

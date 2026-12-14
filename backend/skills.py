@@ -50,6 +50,13 @@ class Skill:
     keywords: tuple[str, ...]
     body: str
     path: str
+    triggers: tuple[str, ...] = ()
+    verify: str = ""
+    source: str = ""
+    confidence: str = "reported"
+    last_verified: str = ""
+    applies_to: str = ""
+    cost_tokens: int = 0
 
 
 def _split_list(raw: str) -> tuple[str, ...]:
@@ -80,6 +87,10 @@ def _parse(text: str, rel: str) -> Skill | None:
     if not body:
         logger.debug("skill %s has an empty body - skipped", rel)
         return None
+    try:
+        cost_tokens = int(fields.get("cost_tokens") or 0)
+    except ValueError:
+        cost_tokens = 0
     return Skill(
         name=name,
         description=fields.get("description", ""),
@@ -88,6 +99,13 @@ def _parse(text: str, rel: str) -> Skill | None:
         keywords=lists.get("keywords", ()),
         body=body[:MAX_BODY_CHARS],
         path=rel,
+        triggers=lists.get("triggers", ()),
+        verify=fields.get("verify", ""),
+        source=fields.get("source", ""),
+        confidence=(fields.get("confidence", "") or "reported").strip().lower(),
+        last_verified=fields.get("last_verified", ""),
+        applies_to=fields.get("applies_to", ""),
+        cost_tokens=cost_tokens,
     )
 
 
@@ -111,8 +129,14 @@ def catalog(directory: Path | str | None = None) -> list[Skill]:
         return list(_CACHE[1])
     found: list[Skill] = []
     for path in sorted(base.rglob("*.md")):
+        rel = path.relative_to(base)
+        # ``_candidates`` / ``_retired`` are staging areas for the harvester and
+        # the audit script; they must never reach the prompt as if they were
+        # reviewed skills (same rule chains.py uses for ``_drafts``).
+        if any(part.startswith("_") for part in rel.parts):
+            continue
         try:
-            skill = _parse(path.read_text(encoding="utf-8", errors="replace"), str(path.relative_to(base)))
+            skill = _parse(path.read_text(encoding="utf-8", errors="replace"), str(rel))
         except OSError as exc:  # pragma: no cover - unreadable file
             logger.debug("cannot read skill %s: %s", path, exc)
             continue
@@ -148,8 +172,17 @@ def _tag_matches(category: str, tag: str) -> bool:
     )
 
 
-def match(category: str = "", text: str = "", limit: int = 3, directory: Path | str | None = None) -> list[Skill]:
-    """Rank skills for a challenge: same category first, then keyword hits."""
+def match(
+    category: str = "", text: str = "", limit: int = 3, directory: Path | str | None = None
+) -> list[Skill]:
+    """Rank skills for a challenge: same category first, then signals.
+
+    ``triggers`` are what the model can only learn at runtime (a banner, a
+    header, a path). They dominate the ranking because a skill whose trigger
+    fired is worth more than one that merely shares the challenge's category:
+    +6 per hit, two hits max, so a single noisy trigger cannot outrank a real
+    category match. Skills marked ``suspect`` (retirement candidate) lose 2.
+    """
     category = (category or "").strip().lower()
     haystack = (text or "").lower()
     scored: list[tuple[int, str, Skill]] = []
@@ -160,13 +193,45 @@ def match(category: str = "", text: str = "", limit: int = 3, directory: Path | 
         for keyword in skill.keywords:
             if keyword.lower() and keyword.lower() in haystack:
                 score += 3
+        hits = [trigger for trigger in skill.triggers if trigger and trigger.lower() in haystack]
+        if hits:
+            score += 6 * min(len(hits), 2)
+        if skill.confidence == "suspect":
+            score -= 2
         if score:
             scored.append((-score, skill.name, skill))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored[:limit]]
 
 
-def index_text(category: str = "", limit: int = INDEX_CHARS, directory: Path | str | None = None) -> str:
+def search(
+    query: str, category: str = "", limit: int = 3, directory: Path | str | None = None
+) -> list[Skill]:
+    """Free-text lookup for the ``search_skills`` tool (index only, no bodies).
+
+    Unlike :func:`match`, this does not rely on the challenge text: the model has
+    just seen a banner or an error string and asks for a technique that fits.
+    """
+    words = [word for word in re.split(r"[\s,;/]+", (query or "").lower()) if len(word) > 2]
+    if not words or limit <= 0:
+        return []
+    scored: list[tuple[int, str, Skill]] = []
+    for skill in catalog(directory):
+        if category and not any(_tag_matches(category, tag) for tag in skill.categories):
+            continue
+        haystack = " ".join(
+            [skill.name, skill.description, skill.when_to_use, *skill.keywords, *skill.triggers]
+        ).lower()
+        score = sum(1 for word in words if word in haystack)
+        if score:
+            scored.append((-score, skill.name, skill))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored[:limit]]
+
+
+def index_text(
+    category: str = "", limit: int = INDEX_CHARS, directory: Path | str | None = None
+) -> str:
     """One line per skill for the prompt: ``- name — when to use``."""
     skills = catalog(directory)
     if not skills:
@@ -176,9 +241,15 @@ def index_text(category: str = "", limit: int = INDEX_CHARS, directory: Path | s
     lines: list[str] = []
     used = 0
     for skill in [*preferred, *rest]:
-        line = f"- `{skill.name}` — {skill.when_to_use}"
+        line = f"- `{skill.name}` — {summarize(skill, 40)}"
         if used + len(line) + 1 > limit and lines:
             break
         lines.append(line)
         used += len(line) + 1
     return "\n".join(lines)
+
+
+def summarize(skill: Skill, limit: int = 70) -> str:
+    """Short one-line purpose for indexes; never the body."""
+    text = (skill.when_to_use or skill.description or "").strip().replace("\n", " ")
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

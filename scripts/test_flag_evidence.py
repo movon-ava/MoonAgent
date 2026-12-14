@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ class FakeDeps:
         self.practice_mode = False
         self.confirmed_flag = None
         self.no_submit = no_submit
-        self.settings = SimpleNamespace(require_flag_evidence=require)
+        self.settings = SimpleNamespace(require_flag_evidence=require, evidence_gate="off")
         self.calls: list[str] = []
 
         async def submit_fn(flag):
@@ -38,6 +39,17 @@ def call(deps, flag, evidence=""):
 
 
 def main() -> None:
+    # Write notes into a scratch directory: this test used to drop
+    # ``_test_evidence_demo.md`` into the live ``logs/memory`` of a running batch.
+    with tempfile.TemporaryDirectory() as tmp:
+        memory.MEM_DIR = Path(tmp) / "memory"
+        memory.ARCHIVE_DIR = memory.MEM_DIR / "_archive"
+        memory.BATCH_MARKER = memory.MEM_DIR / ".batch"
+        memory.MEM_DIR.mkdir(parents=True, exist_ok=True)
+        _checks()
+
+
+def _checks() -> None:
     memory.clear(NAME)
 
     deps = FakeDeps()
@@ -49,7 +61,11 @@ def main() -> None:
     assert out.startswith("CORRECT") and deps.calls == ["flag{a}"]
     assert deps.confirmed_flag == "flag{a}"
     notes = memory.digest(NAME)
-    assert "evidence" in notes and "flag{a}" in notes
+    # The note is written through ``mask_flags`` since 2026-11-19, so the value
+    # itself must no longer be recoverable from the notebook.
+    assert "evidence" in notes, notes
+    assert "flag{a}" not in notes, "a notebook must never keep a plaintext flag"
+    assert "flag{…}" in notes, notes
     print("submit with evidence ok")
 
     soft = FakeDeps(require=False)

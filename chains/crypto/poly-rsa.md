@@ -34,7 +34,7 @@ source: logs/trace-CR5-deepseek-flash-20261107-122948.jsonl（DASCTF 2026-11-07 
 
 ## 5. 求解并转字节
 
-- 动作：求出 `m` 后 `long_to_bytes`，去掉可能的 padding；确认是 `flag{...}`/`DASCTF{...}` 形态。
+- 动作：求出 `m` 后 `long_to_bytes`，去掉可能的 padding；确认是 `flag{…}`/`DASCTF{…}` 形态。
 - 判据：字节串可读且长度合理（不是随机 300 字节）。
 - 失败分支：解出多个候选根 → 逐个转字节看哪个像 flag，别急着手工挑。
 

@@ -1,0 +1,84 @@
+# Extra CTF tooling on top of the base sandbox image.
+#
+#   docker build -f sandbox/Dockerfile.tools -t ctf-sandbox:tools .
+#   docker tag ctf-sandbox:tools ctf-sandbox:latest      # or set SANDBOX_IMAGE
+#
+# Everything here is what the 11-07 batch had to install by hand mid-run:
+# Node (miniprogram/JS RE), poppler + pypdf (PDF misc), upx (packed RE),
+# zip crackers (fcrackzip/bkcrack), Go toolchain (garble/pclntab RE) and a few
+# web/forensics helpers. Keeping them in the image means a solver never
+# spends its budget on apt-get.
+
+FROM ctf-sandbox:latest
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── distro packages ────────────────────────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils qpdf \
+    upx-ucl fcrackzip \
+    golang-go rustc cargo \
+    yasm nasm \
+    dirb nikto \
+    ripgrep tree less vim-tiny nano \
+    libzbar0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Node.js 20 (system nodejs in 22.04 is v12, too old for modern JS) ──────
+ARG NODE_VERSION=20.18.1
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) node_arch=x64 ;; \
+      arm64) node_arch=arm64 ;; \
+      *) node_arch=x64 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+    rm -f /tmp/node.tar.xz; \
+    node -v; npm -v; \
+    npm install -g js-beautify deobfuscator 2>/dev/null || true
+
+# ── bkcrack (zip known-plaintext attack) ───────────────────────────────────
+# bkcrack wants CMake >= 3.23; Ubuntu 22.04 ships 3.22, so pull a wheel.
+RUN pip3 install --no-cache-dir "cmake>=3.27" ninja
+RUN set -eux; \
+    git clone --depth=1 https://github.com/kimci86/bkcrack /tmp/bkcrack; \
+    /usr/local/bin/cmake -S /tmp/bkcrack -B /tmp/bkcrack/build -DCMAKE_BUILD_TYPE=Release -G Ninja; \
+    /usr/local/bin/cmake --build /tmp/bkcrack/build -j"$(nproc)"; \
+    install -m 0755 "$(find /tmp/bkcrack/build -maxdepth 3 -type f -name bkcrack | head -1)" /usr/local/bin/bkcrack; \
+    rm -rf /tmp/bkcrack
+
+# ── Python extras (PDF / image / barcode / web helpers) ────────────────────
+RUN pip3 install --no-cache-dir \
+    pypdf pdfminer.six PyMuPDF \
+    pyzbar opencv-python-headless \
+    requests beautifulsoup4 lxml \
+    flask-unsign \
+    && pip3 install --no-cache-dir "numpy<2"
+
+# ── volatility3 + handy wrappers ───────────────────────────────────────────
+RUN printf '#!/bin/sh\nexec python3 -m volatility3 "$@"\n' > /usr/local/bin/volatility3 \
+    && chmod +x /usr/local/bin/volatility3
+
+# Sanity: fail the build loudly if a key tool vanished.
+RUN set -eux; \
+    for t in node npm 7z pdftotext pdfimages upx fcrackzip bkcrack zsteg steghide \
+             binwalk john hashcat exiftool tshark sox convert fls r2 go rustc cargo \
+             volatility3 unzip; do \
+      command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t" >&2; exit 1; }; \
+    done; \
+    python3 -c "import pypdf, fitz, cv2, pyzbar, pwn, z3, angr, capstone, unicorn; print('py ok')"
+
+WORKDIR /challenge
+
+# Ghidra 12.2 needs JDK 25 (the base image ships 21); install Temurin 25 side by side.
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in amd64) jarch=x64 ;; arm64) jarch=aarch64 ;; *) jarch=x64 ;; esac; \
+    curl -fsSL -o /tmp/jdk25.tar.gz "https://api.adoptium.net/v3/binary/latest/25/ga/linux/${jarch}/jdk/hotspot/normal/eclipse"; \
+    mkdir -p /opt/jdk25; \
+    tar -xzf /tmp/jdk25.tar.gz -C /opt/jdk25 --strip-components=1; \
+    rm -f /tmp/jdk25.tar.gz; \
+    /opt/jdk25/bin/java -version
+ENV GHIDRA_JDK=/opt/jdk25

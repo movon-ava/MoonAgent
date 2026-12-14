@@ -97,6 +97,7 @@ def list_processes(
     wanted = {n.lower() for n in names}
     if WINDOWS:
         script = (
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
             "Get-CimInstance Win32_Process | "
             "Where-Object { $_.Name } | "
             "ForEach-Object { \"{0}`t{1}`t{2}`t{3}\" -f $_.ProcessId, $_.Name, "
@@ -107,6 +108,8 @@ def list_processes(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 check=False,
                 **_no_window(),

@@ -35,5 +35,5 @@ source: challenges/ret2text_x64 (41s, $0.0101)
 ## 5. 交互取 flag
 
 - 动作：远程 `remote(host, port)`，发 payload，`sendline("cat /flag*")`，`recvall`。
-- 判据：能读到形如 `flag{...}`/`DASCTF{...}` 的串。
+- 判据：能读到形如 `flag{…}`/`DASCTF{…}` 的串。
 - 失败分支：连上没回显 → 先 `recvuntil(b"> ")` 对齐提示符；仍无 → 检查是不是要走 `sh -c` 或需要先过 `setvbuf` 的缓冲。

@@ -26,18 +26,62 @@ from typing import Any
 
 from rich.console import Console
 
-from backend import runtime, snapshot
+from backend import deadline, runtime, snapshot
 from backend.agents.swarm import ChallengeSwarm
 from backend.concurrency import DynamicSemaphore
 from backend.config import Settings
 from backend.cost_tracker import CostTracker
 from backend.platform import fetch_catalog, make_platform, platform_kind
 from backend.prompts import ChallengeMeta
-from backend.sandbox import cleanup_orphan_containers, configure_semaphore
+from backend.sandbox import (
+    cleanup_orphan_containers,
+    configure_semaphore,
+    sandbox_memory_slots,
+    sandbox_memory_total,
+)
 from backend.solver_base import FLAG_FOUND
 
 logger = logging.getLogger(__name__)
 console = Console()
+
+
+def _result_trace(result: Any) -> str:
+    """Trace file a finished lane wrote (empty when there is no result)."""
+    return str(getattr(result, "log_path", "") or "")
+
+
+def _swarm_trace(swarm: Any) -> str:
+    """Best trace a cut-off swarm still holds.
+
+    The timeout branch has no ``SolverResult``: ``wait_for`` throws away whatever
+    the cancelled lanes were about to return.  Each lane's tracer file still
+    exists on the swarm, and it is the only evidence of what the run was doing,
+    so the snapshot points at it instead of leaving ``trace`` blank.
+    """
+    for solver in (getattr(swarm, "solvers", None) or {}).values():
+        path = getattr(getattr(solver, "tracer", None), "path", "")
+        if path:
+            return str(path)
+    return ""
+
+
+def _swarm_flag(swarm: Any) -> str:
+    """A flag the lanes already confirmed, even if the agent kept looping.
+
+    ``submit_flag`` sets ``deps.confirmed_flag`` the moment the platform says
+    CORRECT.  A model that keeps verifying after that can still hit the round
+    timeout; the platform has the solve, so the snapshot must not call it a
+    timeout.
+    """
+    for solver in (getattr(swarm, "solvers", None) or {}).values():
+        deps = getattr(solver, "deps", None)
+        flag = str(getattr(deps, "confirmed_flag", "") or "")
+        if flag:
+            return flag
+        flag = str(getattr(solver, "_flag", "") or "")
+        if flag:
+            return flag
+    return ""
 
 
 def _filter_pool(
@@ -276,6 +320,13 @@ async def run_round(
     platform = make_platform(settings)
     kind = platform_kind(settings)
     concurrency = max(1, int(getattr(settings, "max_concurrent_challenges", 10) or 1))
+    # An explicit MAX_ENVIRONMENTS / --max-env is a human instruction about how
+    # much may run at once, not only about platform targets. It used to cap only
+    # the container-challenge pool, so `--max-env 1` still dispatched five
+    # attachment-only challenges and five sandboxes (2026-11-18 18:43 run).
+    explicit_envs = int(getattr(settings, "max_environments", 0) or 0)
+    if explicit_envs:
+        concurrency = max(1, min(concurrency, explicit_envs))
 
     configure_semaphore(concurrency * max(1, len(model_specs)))
 
@@ -338,9 +389,14 @@ async def run_round(
     pick = [p.strip() for p in str(getattr(settings, "pick_challenges", "") or "").split(",") if p.strip()]
     if pick:
         lowered = [p.lower() for p in pick]
+        # An exact name wins over a substring: "查分系统" must not silently
+        # select "查分系统_revenge", which is a different challenge.
+        exact = {p for p in lowered if any(str(c.get("name") or "").lower() == p for c in pool)}
 
         def _picked(ch: dict[str, Any]) -> bool:
             name = str(ch.get("name") or "").lower()
+            if exact:
+                return name in exact
             return any(p == name or p in name for p in lowered)
 
         pool = [c for c in pool if _picked(c)]
@@ -504,6 +560,17 @@ async def run_round(
     except Exception:  # noqa: BLE001 - quota probe must not abort the round
         max_targets = 1
     max_targets = max(1, max_targets)
+    # A container memory limit is a cap, not a reservation, but six 4 GB
+    # containers on an 8 GB WSL VM still took wslservice.exe down mid-run (every
+    # solver died at once). Cap by the memory budget as well as the platform quota.
+    mem_slots = sandbox_memory_slots(str(getattr(settings, "container_memory_limit", "4g")))
+    if max_targets > mem_slots:
+        console.print(
+            f"[yellow]Memory budget: {mem_slots} container(s) at "
+            f"{getattr(settings, 'container_memory_limit', '4g')} each can run in parallel "
+            f"(Docker VM has {sandbox_memory_total() // (1024 ** 3)} GB); capping {max_targets} -> {mem_slots}.[/yellow]"
+        )
+        max_targets = mem_slots
     containers = [c for c in selected if c.get("has_container")]
     if len(containers) > max_targets:
         keep = {id(c) for c in containers[:max_targets]}
@@ -610,6 +677,12 @@ async def run_round(
             want = runtime.get_concurrency()
             if want is not None:
                 target = max(1, min(want, budget))
+                # The dashboard's 并发数 must not out-vote the platform's
+                # environment quota. Before this clamp, a live bump to 2 put two
+                # targets in flight under MAX_ENVIRONMENTS=1 and the pair ended up
+                # sharing one workspace ("Sandbox container is gone" churn).
+                if containers:
+                    target = min(target, max_envs)
                 if target != sem.limit:
                     await sem.set_limit(target)
                     configure_semaphore(target * max(1, len(model_specs)))
@@ -638,9 +711,20 @@ async def run_round(
         else:
             await attach_sem.acquire()
         await sem.acquire()
+        result: Any = None
+        swarm: Any = None
         try:
             ch_dir = await platform.pull_challenge(ch, challenges_dir)
             meta = ChallengeMeta.from_yaml(Path(ch_dir) / "metadata.yml")
+            locked = str(getattr(meta, "locked", "") or "")
+            if locked:
+                # Attachments are gated behind other challenges: no files, no
+                # service, so there is nothing a solver could work from.
+                results[name] = {"flag": None, "status": "locked"}
+                console.print(
+                    f"[yellow]![/yellow] {name}: locked ({locked}) - skipped"
+                )
+                return
             if getattr(meta, "has_container", False) and not meta.connection_info:
                 # The platform refused (or is still building) the instance. Spawning a
                 # solver here only burns tokens on "NO TARGET" polls, so skip it now.
@@ -655,8 +739,8 @@ async def run_round(
             timeout_min = float(getattr(settings, "challenge_timeout_min", 0) or 0)
             if blitz:
                 timeout_min = float(getattr(settings, "blitz_timeout_min", 0) or 0) or 6.0
+            deadline.set_budget(timeout_min * 60)
             extra = max(0, int(getattr(settings, "challenge_extra_rounds", 0) or 0))
-            result = None
             timed_out = False
             for attempt in range(extra + 1):
                 if attempt:
@@ -675,7 +759,16 @@ async def run_round(
                         result = await asyncio.wait_for(swarm.run(), timeout=timeout_min * 60)
                     except TimeoutError:
                         console.print(f"[yellow]![/yellow] {name}: timed out after {timeout_min:g} min")
-                        results[name] = {"flag": None, "status": "timeout"}
+                        # A lane may have submitted CORRECT and kept looping.
+                        # The platform has the solve, so record it as solved.
+                        confirmed = _swarm_flag(swarm)
+                        results[name] = {
+                            "flag": confirmed or None,
+                            "status": "solved" if confirmed else "timeout",
+                            "log_path": _swarm_trace(swarm),
+                        }
+                        if confirmed:
+                            console.print(f"[green]+[/green] {name}: {confirmed} (confirmed before timeout)")
                         timed_out = True
                         break
                 else:
@@ -686,21 +779,49 @@ async def run_round(
                 return
             if result and result.status == "target_down":
                 # Container instance is gone: do not retry this challenge, move on.
-                results[name] = {"flag": None, "status": "target_down"}
+                results[name] = {
+                    "flag": None,
+                    "status": "target_down",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
                 console.print(
                     f"[yellow]![/yellow] {name}: target down - skipped (rebuild it on the "
                     "platform, then re-run this challenge)"
                 )
             elif result and result.status == "skipped":
-                results[name] = {"flag": None, "status": "skipped"}
+                results[name] = {
+                    "flag": None,
+                    "status": "skipped",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
                 console.print(f"[yellow]~[/yellow] {name}: skipped by operator")
             elif result and result.status == "cancelled":
                 # Stopped by the operator: not a solver failure, so keep the
                 # snapshot honest instead of counting it as unsolved work.
-                results[name] = {"flag": None, "status": "cancelled"}
+                results[name] = {
+                    "flag": None,
+                    "status": "cancelled",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
                 console.print(f"[yellow]x[/yellow] {name}: cancelled")
+            elif result and result.status == "stalled":
+                # Every lane kept re-reading the same bytes: cheap to retry, but
+                # say so in the snapshot instead of calling it a plain failure.
+                results[name] = {
+                    "flag": None,
+                    "status": "stalled",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
+                console.print(
+                    f"[yellow]~[/yellow] {name}: stalled (no new information) - "
+                    "kept as unsolved for the next round"
+                )
             elif result and result.status == FLAG_FOUND:
-                results[name] = {"flag": result.flag, "status": "solved"}
+                results[name] = {
+                    "flag": result.flag,
+                    "status": "solved",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
                 console.print(f"[green]+[/green] {name}: {result.flag}")
                 if getattr(settings, "writeup_enabled", False):
                     try:
@@ -712,11 +833,19 @@ async def run_round(
                     except Exception as exc:  # noqa: BLE001 - never lose a solve
                         console.print(f"[yellow]WP failed for {name}: {exc}[/yellow]")
             else:
-                results[name] = {"flag": None, "status": "unsolved"}
+                results[name] = {
+                    "flag": None,
+                    "status": "unsolved",
+                    "log_path": _result_trace(result) or _swarm_trace(swarm),
+                }
                 console.print(f"[yellow]-[/yellow] {name}: no flag")
         except Exception as e:  # noqa: BLE001 - one challenge must not abort the round
             logger.exception("round challenge failed: %s", name)
-            results[name] = {"flag": None, "status": f"error: {e}"}
+            results[name] = {
+                "flag": None,
+                "status": f"error: {e}",
+                "log_path": _result_trace(result) or _swarm_trace(swarm),
+            }
             console.print(f"[red]![/red] {name}: {e}")
         finally:
             heartbeat.untrack(name)
@@ -741,7 +870,7 @@ async def run_round(
                     name,
                     status=str(entry.get("status") or "failed"),
                     flag=entry.get("flag"),
-                    trace=str(getattr(entry, "log_path", "") or ""),
+                    trace=str(entry.get("log_path") or ""),
                     cost_usd=round(cost_tracker.challenge_cost(name), 6),
                 )
             except Exception as exc:  # noqa: BLE001 - snapshots are best effort

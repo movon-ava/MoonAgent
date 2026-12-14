@@ -1,0 +1,14 @@
+﻿FROM ctf-sandbox:tools
+
+# Ghidra 12.2 requires JDK 25; the base image ships 11/21. Fetch Temurin 25 from the
+# TUNA mirror (adoptium.net is unreliable from this network) and keep it beside the others.
+RUN set -eux; \
+    mkdir -p /opt/jdk25; \
+    curl -fsSL --retry 3 -o /tmp/jdk25.tar.gz \
+      "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/25/jdk/x64/linux/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5_8.tar.gz"; \
+    tar -xzf /tmp/jdk25.tar.gz -C /opt/jdk25 --strip-components=1; \
+    rm -f /tmp/jdk25.tar.gz; \
+    /opt/jdk25/bin/java -version
+ENV GHIDRA_JDK=/opt/jdk25
+
+COPY sandbox/sandbox-tools.txt /tools.txt

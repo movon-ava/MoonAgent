@@ -150,6 +150,7 @@ class CodexSolver:
             image=getattr(settings, "sandbox_image", "ctf-sandbox"),
             challenge_dir=challenge_dir,
             memory_limit=getattr(settings, "container_memory_limit", "4g"),
+            cpu_limit=float(getattr(settings, "container_cpu_limit", 0.0) or 0.0),
         )
         self.use_vision = supports_vision(model_spec)
         self.loop_detector = LoopDetector()
@@ -183,6 +184,7 @@ class CodexSolver:
         system_prompt = build_prompt(
             self.meta, distfile_names, container_arch=container_arch,
             has_named_tools=True,
+            profile=getattr(self.settings, "agent_profile", "ctf"),
             platform_instructions=load_instructions(
                 getattr(self.settings, "instructions_file", None)
             ),

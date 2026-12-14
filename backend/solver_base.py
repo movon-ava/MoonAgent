@@ -11,6 +11,9 @@ GAVE_UP = "gave_up"
 CANCELLED = "cancelled"
 ERROR = "error"
 QUOTA_ERROR = "quota_error"
+# The lane burned a run of steps that taught it nothing new and was cut short;
+# a bump with sibling insights is the right recovery, not a plain retry.
+STALLED = "stalled"
 
 # Flag confirmation markers from CTFd
 CORRECT_MARKERS = ("CORRECT", "ALREADY SOLVED")

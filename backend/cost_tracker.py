@@ -66,6 +66,13 @@ FALLBACK_PRICING: dict[str, dict[str, float]] = {
         "cached_input": 0.006,
         "output": 1.20,
     },
+    # cssmapi exposes the same model under its own name; keep the same rates so
+    # budgets stay comparable across gateways.
+    "deepseek-v4.1-flash": {
+        "input": 0.30,
+        "cached_input": 0.006,
+        "output": 1.20,
+    },
     "deepseek-v4-pro": {
         "input": 1.32,
         "cached_input": 0.044,

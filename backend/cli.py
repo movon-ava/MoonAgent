@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from backend import deadline
 from backend.config import Settings
 from backend.models import default_model_specs
 
@@ -57,6 +58,7 @@ def _setup_logging(verbose: bool = False) -> None:
 @click.option("--knowledge/--no-knowledge", "knowledge_enabled", default=None, help="Inject knowledge/<category>.md checklists into the prompt (default: KNOWLEDGE_ENABLED)")
 @click.option("--skills/--no-skills", "skills_enabled", default=None, help="List skills/*.md in the prompt and let the solver load one with use_skill() (default: SKILLS_ENABLED)")
 @click.option("--chains/--no-chains", "chains_enabled", default=None, help="List chains/*.md (stage checklists) in the prompt and let the solver load one with use_chain() (default: CHAINS_ENABLED)")
+@click.option("--pocs/--no-pocs", "pocs_enabled", default=None, help="Expose search_pocs() over the offline POC index (default: POCS_ENABLED)")
 @click.option("--extra-rounds", default=None, type=int, help="Extra swarm rounds when a challenge came back unsolved, 0 = none (default: CHALLENGE_EXTRA_ROUNDS)")
 @click.option("--writeup/--no-writeup", default=None, help="Write a Chinese writeup for every solved challenge (default: WRITEUP_ENABLED)")
 @click.option("--flag-format", default=None, help="Expected flag shape for this contest, e.g. moectf{} (hint for the solver, default: FLAG_FORMAT)")
@@ -191,6 +193,7 @@ def main(
     knowledge_enabled: bool | None,
     skills_enabled: bool | None,
     chains_enabled: bool | None,
+    pocs_enabled: bool | None,
     extra_rounds: int | None,
     writeup: bool | None,
     flag_format: str | None,
@@ -252,6 +255,8 @@ def main(
         settings.skills_enabled = bool(skills_enabled)
     if chains_enabled is not None:
         settings.chains_enabled = bool(chains_enabled)
+    if pocs_enabled is not None:
+        settings.pocs_enabled = bool(pocs_enabled)
     if resume:
         settings.resume_run = str(resume).strip()
     if challenge_timeout is not None:
@@ -467,8 +472,16 @@ async def _run_round(
     no_submit: bool,
 ) -> None:
     """One-shot round: pull N unsolved challenges, solve, submit, exit."""
+    from backend import memory
     from backend.hints import start_hint_listener
     from backend.round_runner import run_round
+
+    archived = memory.start_batch()
+    if archived:
+        console.print(
+            f"[dim]Archived {len(archived)} notebook(s) from the previous batch "
+            f"(CTF_KEEP_MEMORY=1 keeps them).[/dim]"
+        )
 
     start_hint_listener()
     console.print(
@@ -573,6 +586,7 @@ async def _run_single(
 
     try:
         timeout_min = float(getattr(settings, "challenge_timeout_min", 0) or 0)
+        deadline.set_budget(timeout_min * 60)
         if timeout_min > 0:
             try:
                 result = await asyncio.wait_for(swarm.run(), timeout=timeout_min * 60)

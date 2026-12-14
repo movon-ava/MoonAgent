@@ -17,7 +17,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-ROLES = ("writeup", "triage", "digest")
+ROLES = ("writeup", "triage", "digest", "verify")
 
 
 def role_models(settings: Any) -> dict[str, str]:

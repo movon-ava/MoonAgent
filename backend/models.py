@@ -6,15 +6,10 @@ import logging
 import os
 from typing import TYPE_CHECKING
 
-import boto3
 import httpx
 from pydantic_ai.models import Model
-from pydantic_ai.models.bedrock import BedrockConverseModel, BedrockModelSettings
-from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
 from pydantic_ai.models.openai import OpenAIModel, OpenAIModelSettings
 from pydantic_ai.profiles.openai import OpenAIModelProfile
-from pydantic_ai.providers.bedrock import BedrockProvider
-from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
@@ -108,6 +103,20 @@ DEEPSEEK_PROFILE = OpenAIModelProfile(
 # DeepSeek only accepts these reasoning effort levels ("medium" is not valid)
 _DEEPSEEK_EFFORT: dict[str, str] = {"low": "low", "medium": "high", "high": "high", "max": "max"}
 
+
+def _relay_profile(model_id: str) -> OpenAIModelProfile | None:
+    """Profile for a model reached through a custom relay.
+
+    Relays (cssm, agw, noxbin...) mostly serve DeepSeek models, and DeepSeek's
+    thinking mode rejects a forced ``tool_choice``.  Without this, the default
+    OpenAI profile advertises support and Pydantic AI sends ``"required"``,
+    which the relay answers with a 400 before a single step runs.
+    """
+    name = (model_id or "").lower()
+    if "deepseek" in name:
+        return DEEPSEEK_PROFILE
+    return None
+
 # Context window sizes (tokens)
 CONTEXT_WINDOWS: dict[str, int] = {
     "us.anthropic.claude-opus-4-6-v1": 1_000_000,
@@ -118,6 +127,7 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.3-codex-spark": 128_000,
     "gemini-3-flash-preview": 1_000_000,
     "deepseek-flash": 1_048_576,
+    "deepseek-v4.1-flash": 1_048_576,
     "deepseek-v4-pro": 1_048_576,
     "deepseek-chat": 1_048_576,
 }
@@ -139,6 +149,9 @@ def resolve_model(spec: str, settings: Settings) -> Model:
     model_id = model_id_from_spec(spec)
     match provider:
         case "bedrock":
+            from pydantic_ai.models.bedrock import BedrockConverseModel
+            from pydantic_ai.providers.bedrock import BedrockProvider
+
             if settings.aws_bearer_token:
                 return BedrockConverseModel(
                     model_id,
@@ -148,6 +161,8 @@ def resolve_model(spec: str, settings: Settings) -> Model:
                     ),
                 )
             else:
+                import boto3  # only needed for keyless bedrock (instance role)
+
                 session = boto3.Session()
                 client = session.client("bedrock-runtime", region_name=settings.aws_region)
                 return BedrockConverseModel(
@@ -187,9 +202,26 @@ def resolve_model(spec: str, settings: Settings) -> Model:
                 profile=DEEPSEEK_PROFILE,
             )
         case "google":
+            from pydantic_ai.models.google import GoogleModel
+            from pydantic_ai.providers.google import GoogleProvider
+
             return GoogleModel(
                 model_id,
                 provider=GoogleProvider(api_key=settings.gemini_api_key),
+            )
+        case "gw":
+            # Hosted evaluation gateway (TSecBench): the platform proxies the
+            # whitelisted provider APIs through <domain>.tsecbench.gw and hands
+            # us the address + key via environment variables.
+            base = (
+                os.environ.get("CTF_MODEL_BASE_URL")
+                or os.environ.get("BENCHMARK_MODEL_BASE_URL")
+                or "http://api.deepseek.com.tsecbench.gw/v1"
+            )
+            api_key = os.environ.get("CTF_MODEL_API_KEY") or os.environ.get("BENCHMARK_MODEL_API_KEY") or "unset"
+            return OpenAIModel(
+                model_id,
+                provider=_openai_provider(base.rstrip("/"), api_key, _trust_mode(settings)),
             )
         case "claude-sdk" | "codex":
             raise ValueError(
@@ -197,12 +229,15 @@ def resolve_model(spec: str, settings: Settings) -> Model:
                 f"resolve_model() should not be called for {spec}."
             )
         case _:
+            from backend import keypool
             from backend.providers import get_provider
 
             custom = get_provider(provider)
             if custom is None:
                 raise ValueError(f"Unknown provider: {provider}")
-            if not str(custom.get("api_key") or "").strip():
+            # A relay may hand out several keys; rotate instead of dying on one.
+            api_key = keypool.current_key(custom) or str(custom.get("api_key") or "").strip()
+            if not api_key:
                 raise ValueError(
                     f"Provider '{provider}' has no API key — add one in 配置 → 模型配置 → 供应商"
                 )
@@ -210,9 +245,15 @@ def resolve_model(spec: str, settings: Settings) -> Model:
                 model_id,
                 provider=_openai_provider(
                     str(custom["base_url"]).rstrip("/"),
-                    str(custom["api_key"]),
+                    api_key,
                     _trust_mode(settings),
                 ),
+                # A relay serving DeepSeek inherits DeepSeek's chat quirks even
+                # though it is reached through the custom-provider branch: on
+                # 2026-11-18 cssm rejected every request with 400 "Thinking mode
+                # does not support this tool_choice" because the default OpenAI
+                # profile let Pydantic AI send tool_choice="required".
+                profile=_relay_profile(model_id),
             )
 
 
@@ -221,6 +262,8 @@ def resolve_model_settings(spec: str) -> ModelSettings:
     provider = spec.split("/", 1)[0]
     match provider:
         case "bedrock":
+            from pydantic_ai.models.bedrock import BedrockModelSettings
+
             return BedrockModelSettings(
                 max_tokens=128_000,
                 bedrock_cache_instructions=True,
@@ -235,6 +278,8 @@ def resolve_model_settings(spec: str) -> ModelSettings:
                 max_tokens=128_000,
             )
         case "google":
+            from pydantic_ai.models.google import GoogleModelSettings
+
             return GoogleModelSettings(
                 max_tokens=64_000,
                 google_thinking_config={
@@ -252,6 +297,20 @@ def resolve_model_settings(spec: str) -> ModelSettings:
                 timeout=600,
             )
         case _:
+            # A relay serving a DeepSeek model needs the same thinking knob as
+            # the first-party branch above.  Without it every relay run reasoned
+            # at the provider's default: on 2026-11-19 three challenges spent
+            # 95%+ of a 12-minute budget inside thinking blocks (717s/719s of
+            # wall clock against 20.8s/38.2s of tool time) and timed out with
+            # 10-43 steps taken.  Specs may pin the level, e.g.
+            # ``agw/deepseek-v4.1-flash/low``; the default stays "high".
+            if "deepseek" in model_id_from_spec(spec).lower():
+                effort = _DEEPSEEK_EFFORT.get(effort_from_spec(spec) or "high", "high")
+                return OpenAIModelSettings(
+                    max_tokens=64_000,
+                    openai_reasoning_effort=effort,
+                    timeout=600,
+                )
             return ModelSettings(max_tokens=128_000)
 
 
@@ -261,6 +320,10 @@ def model_id_from_spec(spec: str) -> str:
     Only DeepSeek uses a trailing effort suffix (``deepseek/deepseek-flash/max``),
     so everything after the first ``/`` is the model id elsewhere — custom
     providers route ids like ``openrouter/qwen/qwen3-235b``.
+
+    A relay spec may also pin an effort level (``agw/deepseek-v4.1-flash/low``);
+    the relay serves DeepSeek, so the suffix is stripped there too rather than
+    being sent as part of the model name.
     """
     provider = provider_from_spec(spec)
     if "/" not in spec:
@@ -270,12 +333,31 @@ def model_id_from_spec(spec: str) -> str:
         effort = effort_from_spec(spec)
         if effort:
             model_id = model_id.rsplit("/", 1)[0]
+    elif effort_from_spec(spec):
+        return model_id.rsplit("/", 1)[0]
     return model_id
 
 
 def provider_from_spec(spec: str) -> str:
     """Extract the provider from a spec."""
     return spec.split("/", 1)[0]
+
+
+def failover_chain(model_spec: str, settings: Settings | None = None) -> list[str]:
+    """Relay order for one run: the run's own model first, then `CTF_MODEL_CHAIN`.
+
+    The chain is read from :class:`Settings`, never from ``os.environ``. Pydantic
+    loads ``.env`` into the Settings object without exporting it, so the old
+    ``os.environ.get("CTF_MODEL_CHAIN")`` inside the solver always came back empty
+    and the provider hop was dead code: the 2026-11-18 batch burned a whole round
+    on relay 503s while two healthy relays sat unused in ``.env``.
+
+    A real environment variable still wins, because pydantic-settings ranks the
+    environment above the dotenv file.
+    """
+    raw = str(getattr(settings, "ctf_model_chain", "") or "") if settings is not None else ""
+    hops = [part.strip() for part in raw.split(",") if part.strip()]
+    return [model_spec] + [spec for spec in hops if spec != model_spec]
 
 
 def effort_from_spec(spec: str) -> str | None:

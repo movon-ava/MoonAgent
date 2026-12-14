@@ -888,8 +888,31 @@ source: trace-RE6-deepseek-flash-20261107-131153.jsonl
   uv run python scripts/coverage_report.py --include-slow --fail-under 40
   ```
 
+### 沙箱镜像里的 CTF 工具
+
+基础镜像只带常见工具，做题时经常还要现场 `apt-get install`（容器一重建就没了）。
+`sandbox/Dockerfile.tools` 把测试中真正用到的工具固化进镜像：
+
+```powershell
+docker build -f sandbox/Dockerfile.tools -t ctf-sandbox:tools .
+docker tag ctf-sandbox:latest ctf-sandbox:base-2026-11   # 留个回滚点
+docker tag ctf-sandbox:tools ctf-sandbox:latest
+uv run python scripts/check_sandbox_tools.py              # 46 项逐条体检
+```
+
+新增内容包括：Node 20（小程序/JS 逆向，系统 node 只有 v12）、poppler + `pypdf`/`PyMuPDF`
+（PDF 取证）、`upx`、`fcrackzip`、`bkcrack`（已知明文破 zip）、Go 1.18 + Rust
+（garble/pclntab、Rust 逆向）、`volatility3` 命令、`opencv`/`pyzbar`（图像/条码）、
+`dirb`/`nikto`（Web）。`check_sandbox_tools.py` 缺必需项时退出码为 1，可以直接放进 CI。
+
+容器资源默认 `CONTAINER_MEMORY_LIMIT=4g`、`CONTAINER_CPU_LIMIT=0`（0 = 不限制，用满宿主 CPU）。
+早期版本硬编码 2 核，爆破类题目（部分密钥搜索、keygen）会被拖到超时甚至被 `SIGKILL`；现在只有显式设置上限时才加 `NanoCpus`。
+
 - 静态检查：`uv run ruff check backend scripts`（含 `S110`：禁止 `except: pass` 静默吞异常，这正是上次快照 bug 的类型）。
 - 日志清理：`uv run python scripts/cleanup_logs.py --dry-run` 先看，再实际删除；面板启动时会自动清一次。
+- 并发测试汇总：`uv run python scripts/batch_report.py --prefix r4` 按 `logs/r4-*.log` 出一张表
+  （状态/花费/时长/工具步数/flag）。状态与花费取自对应的 `logs/trace-<题>-*.jsonl`，因为
+  stdout 重定向到文件时是块缓冲，运行中的进程不会刷新日志。
 
 ### 跨平台（Linux / macOS 主机）
 

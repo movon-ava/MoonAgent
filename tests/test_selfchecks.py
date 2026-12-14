@@ -22,6 +22,17 @@ SLOW = {
     "test_coordinator_turn",
     "test_deepseek_pai",
     "test_project_deepseek",
+    # Both start a real sandbox.  ``test_audit_e2e`` runs a full solver turn
+    # against it; ``test_vpn_sandbox`` is a manual tunnel check that skips only
+    # when CTF_OPENVPN_CONFIG is unset -- and this repo's .env sets it, so in
+    # the default suite it ran and failed with VPN_NO_TUN0 on every machine
+    # without a working tunnel (2026-11-19: 4 red tests, 2 of them these).
+    "test_audit_e2e",
+    "test_vpn_sandbox",
+    # Starts real containers and probes the lock from inside; not a default
+    # gate. 2026-11-19: added with the egress feature but left unmarked, so
+    # the default suite went red on every machine without a Docker daemon.
+    "test_egress_live",
 }
 
 

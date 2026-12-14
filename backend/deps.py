@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any
 
 from backend.cost_tracker import CostTracker
 from backend.ctfd import CTFdClient
+from backend.plan import Plan
 from backend.sandbox import DockerSandbox
+from backend.submit_guard import SubmitGuard
 
 if TYPE_CHECKING:
     from backend.message_bus import ChallengeMessageBus
@@ -42,7 +44,19 @@ class SolverDeps:
     # Set once the challenge target has failed health checks too many times in a
     # row: the solver then stops instead of burning the whole timeout on retries.
     target_down_hits: int = 0
+    # When the first failure in the current streak happened. The gate only
+    # declares the target dead after the failures span a real time window:
+    # a single flapping probe must not kill a solvable challenge.
+    target_down_since: float = 0.0
     target_down_reason: str = ""
+    # The solver's own plan (hypothesis / dead ends / evidence / todos). Re-rendered
+    # into tool results so it survives history compaction and model drift.
+    plan: Plan = field(default_factory=Plan)
+    # Dedupe + grounding + guess ceiling for flag submissions (see submit_guard).
+    submit_guard: SubmitGuard = field(default_factory=SubmitGuard)
+    # How many flags the challenge expects. >1 turns the solver into a staged
+    # run: after each confirmed flag it is told to write the stage ledger.
+    flag_count: int = 1
 
 
 @dataclass

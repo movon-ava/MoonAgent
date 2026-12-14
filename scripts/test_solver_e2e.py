@@ -4,6 +4,7 @@ Run:  uv run python scripts\\test_solver_e2e.py
 """
 
 import asyncio
+import os
 import textwrap
 from pathlib import Path
 
@@ -37,8 +38,13 @@ def prepare_challenge() -> None:
 async def main() -> None:
     prepare_challenge()
     settings = Settings()
+    # This smoke test never leaves the container, so a tunnel would only add a
+    # failure mode (and the profile in .env may be gone or already in use).
+    settings.ctf_openvpn_config = ""
+    os.environ.pop("CTF_OPENVPN_CONFIG", None)
+    spec = next((part.strip() for part in settings.default_models.split(",") if part.strip()), "")
     solver = Solver(
-        model_spec="deepseek/deepseek-flash",
+        model_spec=spec or "deepseek/deepseek-v4.1-flash",
         challenge_dir=str(CHALLENGE_DIR),
         meta=ChallengeMeta.from_yaml(CHALLENGE_DIR / "metadata.yml"),
         ctfd=None,
@@ -60,3 +66,4 @@ async def main() -> None:
 
 
 asyncio.run(main())
+

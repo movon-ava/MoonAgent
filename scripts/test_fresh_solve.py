@@ -46,9 +46,13 @@ def main() -> None:
         memory.MEM_DIR = Path(tmp)
         try:
             path = Path(memory.note("demo", "flag", "flag{leaked_from_last_round}"))
-            check(path.exists() and "leaked" in path.read_text(encoding="utf-8"), "note written")
+            body = path.read_text(encoding="utf-8") if path.exists() else ""
+            # The note survives, but never with the value: a notebook is handed to
+            # the next solver before it opens the handout.
+            check(path.exists() and "flag{…}" in body, "note written and masked")
+            check("leaked_from_last_round" not in body, "the note never stores the value")
             digest = memory.digest("demo")
-            check("leaked" in digest, "digest would leak into the prompt without fresh mode")
+            check("flag{…}" in digest and "leaked_from_last_round" not in digest, "digest masks too")
         finally:
             memory.MEM_DIR = original
 
